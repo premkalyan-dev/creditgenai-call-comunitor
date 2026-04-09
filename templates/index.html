@@ -3,58 +3,58 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Voice Assistant</title>
+  <title>CreditGen AI</title>
   <style>
     :root {
-      color-scheme: light dark;
-      --bg: #f2ede5;
-      --bg2: #e3d7c8;
-      --surface: rgba(255, 251, 246, 0.82);
-      --surface-2: rgba(255, 255, 255, 0.9);
-      --line: rgba(25, 34, 41, 0.08);
-      --text: #192229;
-      --muted: rgba(25, 34, 41, 0.62);
-      --accent: #ff7a4b;
-      --accent-2: #ff5d45;
-      --accent-soft: rgba(255, 122, 75, 0.14);
-      --assistant: rgba(25, 34, 41, 0.06);
-      --danger: #d1495b;
-      --shadow: 0 24px 80px rgba(82, 58, 33, 0.14);
-      --glow: 0 18px 46px rgba(255, 122, 75, 0.24);
-    }
-
-    @media (prefers-color-scheme: dark) {
-      :root {
-        --bg: #071018;
-        --bg2: #0d1a24;
-        --surface: rgba(12, 21, 29, 0.84);
-        --surface-2: rgba(16, 29, 39, 0.92);
-        --line: rgba(255, 255, 255, 0.08);
-        --text: #eef5f7;
-        --muted: rgba(238, 245, 247, 0.66);
-        --accent: #ff8557;
-        --accent-2: #ff6649;
-        --accent-soft: rgba(255, 133, 87, 0.16);
-        --assistant: rgba(255, 255, 255, 0.07);
-        --danger: #ff94a0;
-        --shadow: 0 28px 100px rgba(0, 0, 0, 0.34);
-        --glow: 0 20px 52px rgba(255, 102, 73, 0.2);
-      }
+      color-scheme: light;
+      --bg: #e6d2b5;
+      --bg2: #f2e4d1;
+      --surface: rgba(255, 250, 242, 0.78);
+      --surface-2: rgba(255, 253, 249, 0.92);
+      --line: rgba(90, 62, 36, 0.12);
+      --text: #4a3423;
+      --muted: rgba(74, 52, 35, 0.66);
+      --accent: #b7743d;
+      --accent-2: #9f6435;
+      --accent-soft: rgba(183, 116, 61, 0.14);
+      --assistant: rgba(74, 52, 35, 0.06);
+      --danger: #c25a50;
+      --shadow: 0 24px 80px rgba(90, 62, 36, 0.12);
+      --glow: 0 18px 46px rgba(183, 116, 61, 0.22);
     }
 
     * { box-sizing: border-box; }
     html, body { margin: 0; min-height: 100%; }
     body {
+      position: relative;
+      overflow-x: hidden;
       min-height: 100vh;
       font-family: "Aptos", "Segoe UI Variable", "Segoe UI", sans-serif;
       color: var(--text);
       background:
-        radial-gradient(circle at 12% 14%, rgba(255, 122, 75, 0.22), transparent 24rem),
-        radial-gradient(circle at 84% 18%, rgba(100, 162, 255, 0.16), transparent 22rem),
+        radial-gradient(circle at 12% 14%, rgba(183, 116, 61, 0.16), transparent 24rem),
+        radial-gradient(circle at 84% 18%, rgba(132, 94, 57, 0.12), transparent 22rem),
         linear-gradient(160deg, var(--bg) 0%, var(--bg2) 100%);
     }
 
+    body::before {
+      content: "CreditGen AI";
+      position: fixed;
+      inset: 50% auto auto 50%;
+      transform: translate(-50%, -50%);
+      font-size: clamp(4rem, 15vw, 10rem);
+      font-weight: 700;
+      letter-spacing: -0.06em;
+      color: rgba(90, 62, 36, 0.08);
+      pointer-events: none;
+      user-select: none;
+      white-space: nowrap;
+      z-index: 0;
+    }
+
     .app {
+      position: relative;
+      z-index: 1;
       min-height: 100vh;
       padding: 24px;
       display: grid;
@@ -242,37 +242,23 @@
 
     .composer { display: grid; gap: 10px; }
     .composer-box {
-      display: grid;
-      grid-template-columns: 1fr auto;
-      gap: 14px;
-      padding: 14px;
+      display: flex;
+      justify-content: center;
+      padding: 18px 14px;
       border: 1px solid var(--line);
       border-radius: 24px;
       background: var(--surface-2);
     }
 
-    .input {
-      width: 100%;
-      min-height: 52px;
-      max-height: 160px;
-      padding: 8px 6px;
-      resize: none;
-      border: 0;
-      outline: none;
-      background: transparent;
-      color: var(--text);
-      line-height: 1.55;
-    }
-
     .actions { display: flex; align-items: flex-end; gap: 10px; }
-    .icon-btn, .send {
+    .icon-btn {
       border: 0;
       cursor: pointer;
       transition: transform .18s ease, opacity .18s ease;
     }
 
-    .icon-btn:hover:not(:disabled), .send:hover:not(:disabled) { transform: translateY(-1px); }
-    .icon-btn:disabled, .send:disabled { cursor: not-allowed; opacity: .6; }
+    .icon-btn:hover:not(:disabled) { transform: translateY(-1px); }
+    .icon-btn:disabled { cursor: not-allowed; opacity: .6; }
 
     .icon-btn {
       width: 52px;
@@ -282,17 +268,6 @@
       color: var(--accent-2);
       box-shadow: var(--glow);
       position: relative;
-    }
-
-    .send {
-      min-width: 110px;
-      height: 52px;
-      padding: 0 18px;
-      border-radius: 18px;
-      background: linear-gradient(135deg, var(--accent) 0%, var(--accent-2) 100%);
-      color: #fff;
-      font-weight: 600;
-      box-shadow: var(--glow);
     }
 
     .icon { width: 22px; height: 22px; fill: currentColor; }
@@ -333,9 +308,7 @@
       .header { flex-direction: column; align-items: flex-start; }
       .messages { padding: 16px; }
       .bubble { max-width: 90%; }
-      .composer-box { grid-template-columns: 1fr; }
-      .actions { justify-content: space-between; }
-      .send { min-width: 96px; }
+      .actions { justify-content: center; }
     }
   </style>
 </head>
@@ -344,8 +317,8 @@
     <section id="shell" class="shell" data-state="idle">
       <header class="header">
         <div>
-          <h1 class="title">Voice Assistant</h1>
-          <p class="subtitle">Chat with text or voice. Replies stay in-thread and play automatically.</p>
+          <h1 class="title">CreditGen AI</h1>
+          <p class="subtitle">Talk with your voice and hear replies play automatically.</p>
         </div>
         <div class="pill">
           <span class="dot" aria-hidden="true"></span>
@@ -357,7 +330,7 @@
         <div id="empty" class="empty">
           <div class="empty-card">
             <h2>Start the conversation</h2>
-            <p>Type a message or tap the mic to ask about the available offers.</p>
+            <p>Tap the mic and your message will send automatically after 3 seconds of silence.</p>
           </div>
         </div>
         <div id="messages" class="messages" aria-live="polite" aria-label="Conversation"></div>
@@ -375,8 +348,7 @@
           </div>
           <div id="liveTranscriptText" class="transcript-text empty">Your speech will appear here while you talk.</div>
         </section>
-        <form id="composerForm" class="composer-box">
-          <textarea id="textInput" class="input" rows="1" placeholder="Message the assistant"></textarea>
+        <div class="composer-box">
           <div class="actions">
             <button id="voiceButton" class="icon-btn" type="button" aria-label="Start voice input">
               <svg class="icon mic" viewBox="0 0 24 24" aria-hidden="true">
@@ -384,11 +356,10 @@
               </svg>
               <span class="loader" aria-hidden="true"></span>
             </button>
-            <button id="sendButton" class="send" type="submit">Send</button>
           </div>
-        </form>
+        </div>
         <div class="hint">
-          <span id="voiceHint">Type a message or tap the mic.</span>
+          <span id="voiceHint">Tap the mic to start speaking. It sends after 3 seconds of silence.</span>
           <span class="wave" aria-hidden="true">
             <span></span><span></span><span></span><span></span><span></span>
           </span>
@@ -401,7 +372,7 @@
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
     const STATE = { IDLE: "idle", LISTENING: "listening", PROCESSING: "processing", SPEAKING: "speaking" };
     const SILENCE_THRESHOLD = 0.024;
-    const SILENCE_DURATION_MS = 1400;
+    const SILENCE_DURATION_MS = 3000;
     const MAX_IDLE_RECORDING_MS = 5000;
     const MIN_RECORDING_MS = 850;
     const PROCESSING_DELAY_MS = 220;
@@ -415,16 +386,12 @@
       liveTranscriptPanel: document.getElementById("liveTranscriptPanel"),
       liveTranscriptText: document.getElementById("liveTranscriptText"),
       liveTranscriptStatus: document.getElementById("liveTranscriptStatus"),
-      form: document.getElementById("composerForm"),
-      textInput: document.getElementById("textInput"),
-      sendButton: document.getElementById("sendButton"),
       voiceButton: document.getElementById("voiceButton"),
       voiceHint: document.getElementById("voiceHint"),
       waveBars: Array.from(document.querySelectorAll(".wave span")),
 
       setState(state) {
         this.shell.dataset.state = state;
-        this.sendButton.disabled = state === STATE.PROCESSING;
         this.voiceButton.disabled = state === STATE.PROCESSING;
 
         const labels = {
@@ -435,8 +402,8 @@
         };
 
         const hints = {
-          idle: "Type a message or tap the mic.",
-          listening: "Listening now. Tap the mic again to stop.",
+          idle: "Tap the mic to start speaking. It sends after 3 seconds of silence.",
+          listening: "Listening now. It will send automatically after 3 seconds of silence.",
           processing: "Working on your request.",
           speaking: "Reply is playing. Tap the mic to interrupt.",
         };
@@ -463,11 +430,6 @@
         this.liveTranscriptStatus.textContent = "Listening";
         this.liveTranscriptText.textContent = "Your speech will appear here while you talk.";
         this.liveTranscriptText.classList.add("empty");
-      },
-
-      autosize() {
-        this.textInput.style.height = "auto";
-        this.textInput.style.height = `${Math.min(this.textInput.scrollHeight, 160)}px`;
       },
 
       syncEmpty() {
@@ -567,6 +529,7 @@
     let analyser = null;
     let sourceNode = null;
     let meterAnimationId = null;
+    let silenceTimeoutId = null;
     let recordingStartedAt = 0;
     let lastDetectedSpeechAt = 0;
     let heardSpeech = false;
@@ -582,6 +545,29 @@
 
     function delay(ms) {
       return new Promise((resolve) => window.setTimeout(resolve, ms));
+    }
+
+    function clearSilenceTimeout() {
+      if (silenceTimeoutId) {
+        window.clearTimeout(silenceTimeoutId);
+        silenceTimeoutId = null;
+      }
+    }
+
+    function scheduleSilenceTimeout(delayMs) {
+      clearSilenceTimeout();
+      if (currentState !== STATE.LISTENING) return;
+      silenceTimeoutId = window.setTimeout(() => {
+        if (currentState === STATE.LISTENING) {
+          stopRecording();
+        }
+      }, delayMs);
+    }
+
+    function noteSpeechActivity() {
+      heardSpeech = true;
+      lastDetectedSpeechAt = Date.now();
+      scheduleSilenceTimeout(SILENCE_DURATION_MS);
     }
 
     function clearReplyAudio() {
@@ -683,15 +669,20 @@
 
       recognition.onresult = (event) => {
         let interim = "";
+        let capturedSpeech = false;
         for (let i = event.resultIndex; i < event.results.length; i += 1) {
           const result = event.results[i];
           const text = result[0].transcript.trim();
           if (!text) continue;
+          capturedSpeech = true;
           if (result.isFinal) {
             finalLiveTranscript = `${finalLiveTranscript} ${text}`.trim();
           } else {
             interim = `${interim} ${text}`.trim();
           }
+        }
+        if (capturedSpeech) {
+          noteSpeechActivity();
         }
         interimLiveTranscript = interim;
         updateLiveTranscript();
@@ -737,6 +728,7 @@
     }
 
     function stopAudioMonitor() {
+      clearSilenceTimeout();
       if (meterAnimationId) {
         cancelAnimationFrame(meterAnimationId);
         meterAnimationId = null;
@@ -779,16 +771,20 @@
         ui.setWave(level);
 
         const now = Date.now();
+        const useAudioSilenceFallback = !recognition || !shouldRestartRecognition;
         if (level > SILENCE_THRESHOLD) {
           lastDetectedSpeechAt = now;
           heardSpeech = true;
+          if (useAudioSilenceFallback) {
+            scheduleSilenceTimeout(SILENCE_DURATION_MS);
+          }
         }
 
         if (
           currentState === STATE.LISTENING &&
           (
-            (heardSpeech && now - lastDetectedSpeechAt > SILENCE_DURATION_MS && now - recordingStartedAt > MIN_RECORDING_MS) ||
-            (!heardSpeech && now - recordingStartedAt > MAX_IDLE_RECORDING_MS)
+            (!heardSpeech && now - recordingStartedAt > MAX_IDLE_RECORDING_MS) ||
+            (useAudioSilenceFallback && heardSpeech && now - lastDetectedSpeechAt > SILENCE_DURATION_MS && now - recordingStartedAt > MIN_RECORDING_MS)
           )
         ) {
           stopRecording();
@@ -832,19 +828,6 @@
         clearReplyAudio();
         setState(STATE.IDLE);
       }
-    }
-
-    async function sendTextQuery(query) {
-      const response = await fetch("/api/text", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ query }),
-      });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Something went wrong.");
-      hideTyping();
-      ui.addMessage("assistant", data.reply);
-      await speakReply(data.audio);
     }
 
     async function sendAudio(blob) {
@@ -933,6 +916,7 @@
 
     function stopRecording() {
       if (!mediaRecorder || mediaRecorder.state === "inactive" || currentState !== STATE.LISTENING) return;
+      clearSilenceTimeout();
       stopRecognition();
       mediaRecorder.stop();
     }
@@ -951,63 +935,10 @@
       await beginRecording();
     }
 
-    async function handleTextSubmit() {
-      const query = ui.textInput.value.trim();
-      if (!query || currentState === STATE.PROCESSING) return;
-
-      clearReplyAudio();
-      resetDraft();
-      hideTyping();
-      ui.setNotice("");
-
-      if (currentState === STATE.SPEAKING) {
-        setState(STATE.IDLE);
-      } else if (currentState === STATE.LISTENING) {
-        stopRecording();
-        return;
-      }
-
-      ui.addMessage("user", query);
-      ui.textInput.value = "";
-      ui.autosize();
-      setState(STATE.PROCESSING);
-      showTyping();
-
-      try {
-        await delay(PROCESSING_DELAY_MS);
-        await sendTextQuery(query);
-      } catch (error) {
-        hideTyping();
-        setState(STATE.IDLE);
-        ui.addMessage("system", error.message);
-        ui.setNotice(error.message, "error");
-      }
-    }
-
     ui.setState(STATE.IDLE);
     ui.resetWave();
     ui.syncEmpty();
-    ui.autosize();
     ui.clearLiveTranscript();
-
-    ui.textInput.addEventListener("input", () => ui.autosize());
-    ui.textInput.addEventListener("keydown", (event) => {
-      if (event.key === "Enter" && !event.shiftKey) {
-        event.preventDefault();
-        handleTextSubmit().catch(() => {
-          setState(STATE.IDLE);
-          ui.setNotice("Something went wrong.", "error");
-        });
-      }
-    });
-
-    ui.form.addEventListener("submit", (event) => {
-      event.preventDefault();
-      handleTextSubmit().catch(() => {
-        setState(STATE.IDLE);
-        ui.setNotice("Something went wrong.", "error");
-      });
-    });
 
     ui.voiceButton.addEventListener("click", () => {
       handleVoiceButton().catch(() => {

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import os
+import sys
+import types
 
 import pytest
 import requests
@@ -9,6 +11,8 @@ from flask import Flask
 from main import (
     DB_UNAVAILABLE_RESPONSE,
     NO_DB_FALLBACK_RESPONSE,
+    TABLE_METADATA_CACHE,
+    close_db_connection_pool,
     ask_llm,
     build_llm_user_message,
     build_hybrid_filters,
@@ -18,6 +22,7 @@ from main import (
     configure_embedding_runtime,
     detect_intent,
     detect_query_type,
+    get_query_embedding,
     extract_cibil_score,
     extract_min_interest,
     extract_requested_amount,
@@ -26,7 +31,10 @@ from main import (
     find_preferred_column,
     format_llm_error_for_logs,
     format_context_records,
+    get_db_connection_pool,
     get_table_metadata,
+    init_embedding_model,
+    initialize_db_connection_pool,
     parse_llm_selection,
     process_query,
     retrieve_hybrid_records,
@@ -36,6 +44,11 @@ from main import (
 
 @pytest.fixture(autouse=True)
 def stub_tts(monkeypatch) -> None:
+    TABLE_METADATA_CACHE.clear()
+    close_db_connection_pool()
+    monkeypatch.setattr("main.embedding_model", None)
+    monkeypatch.setattr("main.EMBEDDING_MODEL_INITIALIZED", False)
+    monkeypatch.setattr("main.EMBEDDING_MODEL_LOAD_ERROR", None)
     monkeypatch.setattr(
         "main.build_audio_payload",
         lambda reply: (
@@ -47,6 +60,9 @@ def stub_tts(monkeypatch) -> None:
             12,
         ),
     )
+    yield
+    TABLE_METADATA_CACHE.clear()
+    close_db_connection_pool()
 
 
 def make_record(
@@ -176,6 +192,106 @@ def test_get_table_metadata_prefers_embedding_bge_m3_when_env_is_unset(monkeypat
     metadata = get_table_metadata(object(), "public", "bank_offers")
 
     assert metadata["embedding_column"] == "embedding_bge_m3"
+
+
+def test_get_table_metadata_uses_module_cache(monkeypatch) -> None:
+    call_count = 0
+    columns = [
+        {"name": "bank_name", "data_type": "text", "udt_name": "text"},
+        {"name": "loan_type", "data_type": "text", "udt_name": "text"},
+        {"name": "embedding_bge_m3", "data_type": "USER-DEFINED", "udt_name": "vector"},
+    ]
+
+    def fake_get_table_columns(*args, **kwargs):
+        nonlocal call_count
+        call_count += 1
+        return columns
+
+    monkeypatch.setattr("main.get_table_columns", fake_get_table_columns)
+
+    first = get_table_metadata(object(), "public", "bank_offers")
+    second = get_table_metadata(object(), "public", "bank_offers")
+
+    assert call_count == 1
+    assert second is first
+
+
+def test_init_embedding_model_loads_model_once(monkeypatch) -> None:
+    created_models: list[object] = []
+
+    class FakeSentenceTransformer:
+        def __init__(self, model_name: str, local_files_only: bool = False) -> None:
+            self.model_name = model_name
+            self.local_files_only = local_files_only
+            created_models.append(self)
+
+    monkeypatch.setenv("ENABLE_EMBEDDINGS", "true")
+    monkeypatch.setenv("EMBEDDING_MODEL", "BAAI/bge-m3")
+    monkeypatch.setattr("main.configure_embedding_runtime", lambda: True)
+    monkeypatch.setitem(
+        sys.modules,
+        "sentence_transformers",
+        types.SimpleNamespace(SentenceTransformer=FakeSentenceTransformer),
+    )
+
+    first = init_embedding_model()
+    second = init_embedding_model()
+
+    assert first is second
+    assert len(created_models) == 1
+    assert created_models[0].model_name == "BAAI/bge-m3"
+    assert created_models[0].local_files_only is True
+
+
+def test_get_query_embedding_raises_clear_error_when_model_is_not_initialized(monkeypatch) -> None:
+    monkeypatch.setattr("main.embedding_model", None)
+    monkeypatch.setattr("main.EMBEDDING_MODEL_LOAD_ERROR", "Model download failed.")
+
+    with pytest.raises(RuntimeError, match="Embedding model is not initialized"):
+        get_query_embedding("lowest interest car loan")
+
+
+def test_initialize_db_connection_pool_returns_singleton(monkeypatch) -> None:
+    created_pools: list[object] = []
+
+    class FakePool:
+        def __init__(self, **kwargs) -> None:
+            self.kwargs = kwargs
+            created_pools.append(self)
+
+        def close(self) -> None:
+            return None
+
+    monkeypatch.setattr("main.DB_CONNECTION_POOL", None)
+    monkeypatch.setattr("main.DB_POOL_CLEANUP_REGISTERED", False)
+    monkeypatch.setattr("main.db_enabled", lambda: True)
+    monkeypatch.setattr(
+        "main.get_db_settings",
+        lambda: {
+            "dbname": "credit_ai",
+            "user": "postgres",
+            "password": "secret",
+            "host": "localhost",
+            "port": "5432",
+            "sslmode": "require",
+            "schema": "public",
+            "table": "bank_offers",
+            "embedding_column": "embedding_bge_m3",
+        },
+    )
+    monkeypatch.setattr(
+        "main.build_db_conninfo",
+        lambda settings: "dbname=credit_ai user=postgres password=secret host=localhost port=5432 sslmode=require",
+    )
+    monkeypatch.setitem(sys.modules, "psycopg_pool", types.SimpleNamespace(ConnectionPool=FakePool))
+
+    first = initialize_db_connection_pool()
+    second = get_db_connection_pool()
+
+    assert first is second
+    assert len(created_pools) == 1
+    assert created_pools[0].kwargs["min_size"] == 2
+    assert created_pools[0].kwargs["max_size"] == 10
 
 
 def test_build_hybrid_filters_does_not_apply_hard_cibil_filter() -> None:

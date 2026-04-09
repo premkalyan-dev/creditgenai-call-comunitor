@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import atexit
 import argparse
 import base64
 import io
@@ -144,6 +145,12 @@ AMOUNT_UNIT_MULTIPLIERS: dict[str, float] = {
     "cr": 10_000_000.0,
 }
 LOGGER = logging.getLogger(__name__)
+DB_CONNECTION_POOL: Any | None = None
+DB_POOL_CLEANUP_REGISTERED = False
+TABLE_METADATA_CACHE: dict[str, dict[str, Any]] = {}
+embedding_model: Any | None = None
+EMBEDDING_MODEL_INITIALIZED = False
+EMBEDDING_MODEL_LOAD_ERROR: str | None = None
 
 
 def load_env_file(env_path: str = ".env") -> None:
@@ -394,6 +401,59 @@ def db_enabled() -> bool:
     return all(settings[key] for key in required)
 
 
+def build_db_conninfo(settings: dict[str, str]) -> str:
+    from psycopg.conninfo import make_conninfo
+
+    return make_conninfo(
+        dbname=settings["dbname"],
+        user=settings["user"],
+        password=settings["password"],
+        host=settings["host"],
+        port=settings["port"],
+        sslmode=settings["sslmode"],
+    )
+
+
+def close_db_connection_pool() -> None:
+    global DB_CONNECTION_POOL
+
+    if DB_CONNECTION_POOL is not None:
+        DB_CONNECTION_POOL.close()
+        DB_CONNECTION_POOL = None
+
+
+def initialize_db_connection_pool() -> Any | None:
+    global DB_CONNECTION_POOL, DB_POOL_CLEANUP_REGISTERED
+
+    if DB_CONNECTION_POOL is not None:
+        return DB_CONNECTION_POOL
+    if not db_enabled():
+        return None
+
+    from psycopg_pool import ConnectionPool
+
+    settings = get_db_settings()
+    DB_CONNECTION_POOL = ConnectionPool(
+        conninfo=build_db_conninfo(settings),
+        min_size=2,
+        max_size=10,
+        open=True,
+    )
+
+    if not DB_POOL_CLEANUP_REGISTERED:
+        atexit.register(close_db_connection_pool)
+        DB_POOL_CLEANUP_REGISTERED = True
+
+    return DB_CONNECTION_POOL
+
+
+def get_db_connection_pool() -> Any:
+    pool = initialize_db_connection_pool()
+    if pool is None:
+        raise RuntimeError("Database connection pool is not configured.")
+    return pool
+
+
 def get_table_columns(connection: Any, schema_name: str, table_name: str) -> list[dict[str, str]]:
     with connection.cursor() as cursor:
         cursor.execute(
@@ -432,6 +492,10 @@ def find_preferred_column(
 def get_table_metadata(
     connection: Any, schema_name: str, table_name: str
 ) -> dict[str, Any]:
+    cached_metadata = TABLE_METADATA_CACHE.get(table_name)
+    if cached_metadata is not None:
+        return cached_metadata
+
     columns = get_table_columns(connection, schema_name, table_name)
     configured_embedding_column = os.getenv("EMBEDDING_COLUMN", "").strip()
     embedding_candidates = tuple(
@@ -452,7 +516,7 @@ def get_table_metadata(
         and canonicalize_column_name(column["name"]) not in {"id", "embedding"}
     ]
     embedding_column = find_preferred_column(columns, embedding_candidates)
-    return {
+    metadata = {
         "columns": columns,
         "searchable_columns": searchable_columns,
         "bank_column": find_preferred_column(
@@ -505,6 +569,8 @@ def get_table_metadata(
         ),
         "embedding_column": embedding_column,
     }
+    TABLE_METADATA_CACHE[table_name] = metadata
+    return metadata
 
 
 def detect_intent(query: str) -> str | None:
@@ -1133,18 +1199,46 @@ def search_like_records(
     )
 
 
-@lru_cache(maxsize=1)
-def get_embedding_model(model_name: str) -> Any:
-    from sentence_transformers import SentenceTransformer
+def init_embedding_model() -> Any | None:
+    global embedding_model, EMBEDDING_MODEL_INITIALIZED, EMBEDDING_MODEL_LOAD_ERROR
 
-    local_only = configure_embedding_runtime()
-    return SentenceTransformer(model_name, local_files_only=local_only)
+    if EMBEDDING_MODEL_INITIALIZED:
+        return embedding_model
+
+    EMBEDDING_MODEL_INITIALIZED = True
+    EMBEDDING_MODEL_LOAD_ERROR = None
+
+    if not getenv_bool("ENABLE_EMBEDDINGS", False):
+        LOGGER.info("Embedding model initialization skipped because ENABLE_EMBEDDINGS is disabled.")
+        return None
+
+    model_name = os.getenv("EMBEDDING_MODEL", DEFAULT_EMBEDDING_MODEL).strip() or DEFAULT_EMBEDDING_MODEL
+    try:
+        from sentence_transformers import SentenceTransformer
+
+        local_only = configure_embedding_runtime()
+        embedding_model = SentenceTransformer(model_name, local_files_only=local_only)
+        LOGGER.info("Embedding model loaded successfully: %s", model_name)
+    except Exception as exc:
+        embedding_model = None
+        EMBEDDING_MODEL_LOAD_ERROR = str(exc).strip() or type(exc).__name__
+        LOGGER.exception(
+            "Failed to initialize embedding model '%s'. Embedding requests will fail until restart.",
+            model_name,
+        )
+
+    return embedding_model
 
 
 def get_query_embedding(query: str) -> list[float]:
-    model_name = os.getenv("EMBEDDING_MODEL", DEFAULT_EMBEDDING_MODEL).strip()
-    model = get_embedding_model(model_name or DEFAULT_EMBEDDING_MODEL)
-    vector = model.encode(clean_query(query), normalize_embeddings=True)
+    if embedding_model is None:
+        detail = EMBEDDING_MODEL_LOAD_ERROR or (
+            "Run startup with ENABLE_EMBEDDINGS=true and verify sentence-transformers "
+            "and the configured model are available."
+        )
+        raise RuntimeError(f"Embedding model is not initialized. {detail}")
+
+    vector = embedding_model.encode(clean_query(query), normalize_embeddings=True)
     return vector.tolist()
 
 
@@ -1517,13 +1611,15 @@ def search_embedding_records(
         return [], None
 
     try:
-        model_name = os.getenv("EMBEDDING_MODEL", DEFAULT_EMBEDDING_MODEL).strip()
-        model = get_embedding_model(model_name)
-        vector = model.encode(cleaned_query, normalize_embeddings=True).tolist()
-    except ImportError:
-        return [], (
-            "Embedding search is enabled, but sentence-transformers is not installed."
-        )
+        if embedding_model is None:
+            detail = EMBEDDING_MODEL_LOAD_ERROR or (
+                "Run startup with ENABLE_EMBEDDINGS=true and verify sentence-transformers "
+                "and the configured model are available."
+            )
+            raise RuntimeError(f"Embedding model is not initialized. {detail}")
+        vector = embedding_model.encode(cleaned_query, normalize_embeddings=True).tolist()
+    except RuntimeError as exc:
+        return [], str(exc)
     except Exception as exc:
         return [], f"Embedding creation failed: {exc}"
 
@@ -2081,12 +2177,23 @@ def search_db_context(query: str, limit: int = DEFAULT_DB_LIMIT) -> dict[str, An
             "debug": default_debug,
         }
 
+    settings = get_db_settings()
     try:
-        import psycopg
+        pool = get_db_connection_pool()
     except ImportError:
         return {
             "items": [],
-            "error": "Database search requires psycopg. Install requirements again.",
+            "error": "Database search requires psycopg and psycopg_pool. Install requirements again.",
+            "intent": default_intent,
+            "bank_mentions": [],
+            "strategy": "none",
+            "context": NO_DB_FALLBACK_RESPONSE,
+            "debug": default_debug,
+        }
+    except RuntimeError as exc:
+        return {
+            "items": [],
+            "error": str(exc),
             "intent": default_intent,
             "bank_mentions": [],
             "strategy": "none",
@@ -2094,17 +2201,8 @@ def search_db_context(query: str, limit: int = DEFAULT_DB_LIMIT) -> dict[str, An
             "debug": default_debug,
         }
 
-    settings = get_db_settings()
-
     try:
-        with psycopg.connect(
-            dbname=settings["dbname"],
-            user=settings["user"],
-            password=settings["password"],
-            host=settings["host"],
-            port=settings["port"],
-            sslmode=settings["sslmode"],
-        ) as connection:
+        with pool.connection() as connection:
             metadata = get_table_metadata(connection, settings["schema"], settings["table"])
             if not metadata["bank_column"] or not metadata["loan_type_column"]:
                 return {
@@ -2662,6 +2760,11 @@ def build_app(args: argparse.Namespace) -> Flask:
     )
     app.config["RAG_DEBUG"] = args.rag_debug
 
+    init_embedding_model()
+
+    if app.config["DB_ENABLED"]:
+        initialize_db_connection_pool()
+
     @app.get("/")
     def index() -> str:
         return render_template(
@@ -2717,16 +2820,20 @@ def build_app(args: argparse.Namespace) -> Flask:
 def main() -> int:
     load_env_file()
     args = parse_args()
-    app = build_app(args)
+    try:
+        init_embedding_model()
+        app = build_app(args)
 
-    print(
-        "Voice assistant ready. "
-        f"Open http://{args.host}:{args.port} in your browser. "
-        f"Whisper={args.whisper_model}, language={args.whisper_language or 'auto'}, "
-        f"beam={args.beam_size}, model={args.model}, rag_debug={args.rag_debug}"
-    )
-    app.run(host=args.host, port=args.port, debug=args.debug)
-    return 0
+        print(
+            "Voice assistant ready. "
+            f"Open http://{args.host}:{args.port} in your browser. "
+            f"Whisper={args.whisper_model}, language={args.whisper_language or 'auto'}, "
+            f"beam={args.beam_size}, model={args.model}, rag_debug={args.rag_debug}"
+        )
+        app.run(host=args.host, port=args.port, debug=args.debug)
+        return 0
+    finally:
+        close_db_connection_pool()
 
 
 if __name__ == "__main__":
