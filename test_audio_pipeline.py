@@ -6,7 +6,8 @@ import io
 import sys
 from types import SimpleNamespace
 
-from main import build_app, build_audio_payload, transcribe_audio_bytes
+from app import create_app
+from app.services.audio import build_audio_payload, transcribe_audio_bytes
 from tts import (
     DEFAULT_TTS_MODEL,
     DEFAULT_TTS_RESPONSE_FORMAT,
@@ -130,7 +131,7 @@ def test_transcribe_audio_bytes_uses_expected_whisper_settings() -> None:
 
 def test_build_audio_payload_returns_base64_encoded_mp3(monkeypatch) -> None:
     monkeypatch.setattr(
-        "main.get_tts_settings",
+        "app.services.audio.get_tts_settings",
         lambda: {
             "provider": "openai",
             "model": "gpt-4o-mini-tts",
@@ -139,7 +140,7 @@ def test_build_audio_payload_returns_base64_encoded_mp3(monkeypatch) -> None:
             "has_api_key": True,
         },
     )
-    monkeypatch.setattr("main.speak", lambda reply: b"wav-bytes")
+    monkeypatch.setattr("app.services.audio.speak", lambda reply: b"wav-bytes")
 
     audio_payload, tts_ms = build_audio_payload("Reply text")
 
@@ -161,7 +162,7 @@ def test_build_audio_payload_returns_base64_encoded_mp3(monkeypatch) -> None:
 
 def test_build_audio_payload_reports_missing_api_key_debug(monkeypatch) -> None:
     monkeypatch.setattr(
-        "main.get_tts_settings",
+        "app.services.audio.get_tts_settings",
         lambda: {
             "provider": "openai",
             "model": "gpt-4o-mini-tts",
@@ -172,16 +173,16 @@ def test_build_audio_payload_reports_missing_api_key_debug(monkeypatch) -> None:
     )
 
     def fail_speak(reply: str) -> bytes:
-        raise RuntimeError("OPENAI_API_KEY is not set. Add it to your environment or .env file.")
+        raise RuntimeError("OPENAI_API_KEY_STT is not set. Add it to your environment or .env file.")
 
-    monkeypatch.setattr("main.speak", fail_speak)
+    monkeypatch.setattr("app.services.audio.speak", fail_speak)
 
     audio_payload, tts_ms = build_audio_payload("Reply text")
 
     assert audio_payload == {
         "base64": None,
         "mime_type": "audio/wav",
-        "error": "OPENAI_API_KEY is not set. Add it to your environment or .env file.",
+        "error": "OPENAI_API_KEY_STT is not set. Add it to your environment or .env file.",
         "debug": {
             "provider": "openai",
             "model": "gpt-4o-mini-tts",
@@ -223,17 +224,17 @@ def test_chat_endpoint_runs_stt_and_tts_pipeline(monkeypatch) -> None:
             },
         }
 
-    monkeypatch.setattr("main.search_db_context", fake_search_db_context)
+    monkeypatch.setattr("app.routes.api.search_db_context", fake_search_db_context)
     monkeypatch.setattr(
-        "main.transcribe_audio_bytes",
+        "app.routes.api.transcribe_audio_bytes",
         lambda whisper_model, audio_bytes, beam_size, language: "Car loan",
     )
     monkeypatch.setattr(
-        "main.ask_llm",
+        "app.routes.api.ask_llm",
         lambda api_url, model, user_query, selected_db_records: "Approved car loan response",
     )
     monkeypatch.setattr(
-        "main.get_tts_settings",
+        "app.services.audio.get_tts_settings",
         lambda: {
             "provider": "openai",
             "model": "gpt-4o-mini-tts",
@@ -242,7 +243,7 @@ def test_chat_endpoint_runs_stt_and_tts_pipeline(monkeypatch) -> None:
             "has_api_key": True,
         },
     )
-    monkeypatch.setattr("main.speak", lambda reply: b"reply-audio")
+    monkeypatch.setattr("app.services.audio.speak", lambda reply: b"reply-audio")
 
     args = argparse.Namespace(
         whisper_model="tiny",
@@ -254,7 +255,7 @@ def test_chat_endpoint_runs_stt_and_tts_pipeline(monkeypatch) -> None:
         api_url="https://example.com",
         rag_debug=False,
     )
-    app = build_app(args)
+    app = create_app(args)
     app.config["TESTING"] = True
     app.config["DB_ENABLED"] = True
     app.config["DB_TABLE"] = "loan_policies"

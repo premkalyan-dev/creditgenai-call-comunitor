@@ -216,19 +216,15 @@ Create a `.env` file from [.env.example](C:/Users/premk/OneDrive/Desktop/Credit-
 ### OpenAI LLM
 
 ```env
-OPENAI_API_KEY=your_openai_api_key_here
+OPENAI_API_KEY_LLM=your_openai_llm_key_here   # GPT model calls
+OPENAI_API_KEY_STT=your_openai_stt_key_here   # Whisper transcription
+OPENAI_API_KEY_TTS=your_openai_tts_key_here   # Text-to-speech
 OPENAI_LLM_MODEL=gpt-5-nano-2025-08-07
-```
-
-The same `OPENAI_API_KEY` is used for both the LLM and TTS calls.
-
-### OpenAI TTS
-
-```env
-OPENAI_API_KEY=your_openai_api_key_here
 OPENAI_TTS_MODEL=gpt-4o-mini-tts
 OPENAI_TTS_VOICE=alloy
 ```
+
+All three can be the same key or separate keys for independent billing and rotation.
 
 Current audio output is returned as WAV data to make long-reply chunk merging reliable in the backend.
 

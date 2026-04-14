@@ -30,3 +30,14 @@ def test_frontend_is_voice_only() -> None:
     assert 'id="voiceButton"' in template
     assert 'id="textInput"' not in template
     assert "sendTextQuery" not in template
+
+
+def test_frontend_shows_persistent_live_transcript_panel() -> None:
+    template = read_template()
+
+    assert 'id="liveTranscriptPanel"' in template
+    assert 'class="transcript-panel"' in template
+    assert 'id="liveTranscriptStatus"' in template
+    assert ">Ready</span>" in template
+    assert "Tap the mic and your speech will appear here live while you talk." in template
+    assert 'this.liveTranscriptPanel.classList.add("inactive");' in template

@@ -46,10 +46,10 @@ def main() -> int:
     args = parse_args()
     load_env_file(args.env)
 
-    api_key = os.getenv("OPENAI_API_KEY", "").strip()
+    api_key = os.getenv("OPENAI_API_KEY_LLM", "").strip()
     if not api_key:
         print("HEALTHCHECK_ERROR")
-        print("Missing OPENAI_API_KEY in the loaded environment.")
+        print("Missing OPENAI_API_KEY_LLM in the loaded environment.")
         return 2
 
     model = args.model.strip() or os.getenv("OPENAI_LLM_MODEL", DEFAULT_LLM_MODEL).strip()

@@ -5,6 +5,12 @@ import csv
 import os
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
+
+try:
+    from dotenv import load_dotenv as _load_dotenv
+except ImportError:
+    _load_dotenv = None
 
 
 # Expected CSV format:
@@ -22,11 +28,20 @@ REQUIRED_FIELDS = (
     "max_amount",
     "min_cibil_score",
 )
+DEFAULT_DB_HOST = "db.tzfokjbbrrtzejybiboa.supabase.co"
+DEFAULT_DB_PORT = "5432"
+DEFAULT_DB_NAME = "postgres"
+DEFAULT_DB_USER = "postgres"
+DEFAULT_DB_SSLMODE = "require"
 
 
 def load_env_file(env_path: str = ".env") -> None:
     path = Path(env_path)
     if not path.exists():
+        return
+
+    if _load_dotenv is not None:
+        _load_dotenv(dotenv_path=path, override=False)
         return
 
     for raw_line in path.read_text(encoding="utf-8").splitlines():
@@ -35,6 +50,39 @@ def load_env_file(env_path: str = ".env") -> None:
             continue
         key, value = line.split("=", 1)
         os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+
+
+def build_database_url(
+    *,
+    dbname: str,
+    user: str,
+    password: str,
+    host: str,
+    port: str,
+    sslmode: str,
+) -> str:
+    encoded_user = quote(user, safe="")
+    encoded_password = quote(password, safe="")
+    encoded_dbname = quote(dbname, safe="")
+    return (
+        f"postgresql://{encoded_user}:{encoded_password}@{host}:{port}/{encoded_dbname}"
+        f"?{urlencode({'sslmode': sslmode})}"
+    )
+
+
+def ensure_sslmode_in_db_url(database_url: str, sslmode: str) -> str:
+    parsed_url = urlsplit(database_url)
+    query_params = dict(parse_qsl(parsed_url.query, keep_blank_values=True))
+    query_params["sslmode"] = sslmode
+    return urlunsplit(
+        (
+            parsed_url.scheme,
+            parsed_url.netloc,
+            parsed_url.path,
+            urlencode(query_params),
+            parsed_url.fragment,
+        )
+    )
 
 
 def getenv_bool(name: str, default: bool = False) -> bool:
@@ -71,17 +119,39 @@ def parse_args() -> argparse.Namespace:
 
 
 def get_db_settings() -> dict[str, str]:
+    dbname = os.getenv("DB_NAME", DEFAULT_DB_NAME).strip() or DEFAULT_DB_NAME
+    user = os.getenv("DB_USER", DEFAULT_DB_USER).strip() or DEFAULT_DB_USER
+    password = os.getenv("DB_PASSWORD", "").strip()
+    host = os.getenv("DB_HOST", DEFAULT_DB_HOST).strip() or DEFAULT_DB_HOST
+    port = os.getenv("DB_PORT", DEFAULT_DB_PORT).strip() or DEFAULT_DB_PORT
+    sslmode = os.getenv("DB_SSLMODE", DEFAULT_DB_SSLMODE).strip() or DEFAULT_DB_SSLMODE
+    configured_database_url = (
+        os.getenv("DATABASE_URL", "").strip() or os.getenv("DB_URL", "").strip()
+    )
+    database_url = (
+        ensure_sslmode_in_db_url(configured_database_url, sslmode)
+        if configured_database_url
+        else build_database_url(
+            dbname=dbname,
+            user=user,
+            password=password,
+            host=host,
+            port=port,
+            sslmode=sslmode,
+        )
+    )
     return {
-        "dbname": os.getenv("DB_NAME", "").strip(),
-        "user": os.getenv("DB_USER", "").strip(),
-        "password": os.getenv("DB_PASSWORD", "").strip(),
-        "host": os.getenv("DB_HOST", "").strip(),
-        "port": os.getenv("DB_PORT", "").strip(),
-        "sslmode": os.getenv("DB_SSLMODE", "prefer").strip() or "prefer",
+        "dbname": dbname,
+        "user": user,
+        "password": password,
+        "host": host,
+        "port": port,
+        "sslmode": sslmode,
         "schema": os.getenv("DB_SCHEMA", "avinash").strip() or "avinash",
         "table": os.getenv("DB_TABLE", "bank_offers").strip() or "bank_offers",
         "embedding_column": os.getenv("EMBEDDING_COLUMN", "embedding_bge_m3").strip()
         or "embedding_bge_m3",
+        "database_url": database_url,
     }
 
 
@@ -246,6 +316,8 @@ def generate_embeddings(records: list[dict[str, Any]], model_name: str) -> None:
         return
 
     model = load_embedding_model(model_name)
+    # TODO: Tata Capital embedding was copied from Bajaj Finance — regenerate
+    # using the actual Tata Capital loan policy text before next seed run.
     texts = [record["embedding_text"] for record in records]
     vectors = model.encode(texts, batch_size=32, normalize_embeddings=True)
 
@@ -357,14 +429,7 @@ def insert_records(
 def connect_db(settings: dict[str, str]) -> Any:
     import psycopg
 
-    return psycopg.connect(
-        dbname=settings["dbname"],
-        user=settings["user"],
-        password=settings["password"],
-        host=settings["host"],
-        port=settings["port"],
-        sslmode=settings["sslmode"],
-    )
+    return psycopg.connect(settings["database_url"])
 
 
 def print_summary(total_rows_read: int, inserted: int, skipped: int, failed: int, dry_run: bool) -> None:

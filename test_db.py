@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import os
 import sys
 import types
@@ -8,49 +9,59 @@ import pytest
 import requests
 from flask import Flask
 
-from main import (
-    DB_UNAVAILABLE_RESPONSE,
-    NO_DB_FALLBACK_RESPONSE,
+from prompt import DB_UNAVAILABLE_RESPONSE, NO_DB_FALLBACK_RESPONSE
+
+from app.repositories.db import (
     TABLE_METADATA_CACHE,
+    build_db_conninfo,
     close_db_connection_pool,
-    ask_llm,
-    build_llm_user_message,
-    build_hybrid_filters,
-    build_response_from_records,
-    build_greeting_response,
-    clean_query,
-    configure_embedding_runtime,
+    find_preferred_column,
+    get_db_connection_pool,
+    get_duplicate_embedding_rows,
+    get_db_settings,
+    get_table_metadata,
+    initialize_db_connection_pool,
+    warn_if_duplicate_embeddings,
+)
+from app.routes.api import process_query
+from app.services.intent import (
     detect_intent,
     detect_query_type,
-    get_query_embedding,
     extract_cibil_score,
-    extract_min_interest,
     extract_requested_amount,
-    filter_results,
-    filter_records_by_intent,
-    find_preferred_column,
-    format_llm_error_for_logs,
-    format_context_records,
-    get_db_connection_pool,
-    get_table_metadata,
-    init_embedding_model,
-    initialize_db_connection_pool,
-    parse_llm_selection,
-    process_query,
-    retrieve_hybrid_records,
     should_apply_interest_sort,
 )
+from app.services.llm import (
+    ask_llm,
+    build_greeting_response,
+    build_llm_user_message,
+    build_response_from_records,
+    format_llm_error_for_logs,
+    parse_llm_selection,
+)
+from app.services.retrieval import (
+    build_hybrid_filters,
+    configure_embedding_runtime,
+    extract_min_interest,
+    filter_records_by_intent,
+    filter_results,
+    format_context_records,
+    get_query_embedding,
+    init_embedding_model,
+    retrieve_hybrid_records,
+)
+from app.utils.text import clean_query
 
 
 @pytest.fixture(autouse=True)
 def stub_tts(monkeypatch) -> None:
     TABLE_METADATA_CACHE.clear()
     close_db_connection_pool()
-    monkeypatch.setattr("main.embedding_model", None)
-    monkeypatch.setattr("main.EMBEDDING_MODEL_INITIALIZED", False)
-    monkeypatch.setattr("main.EMBEDDING_MODEL_LOAD_ERROR", None)
+    monkeypatch.setattr("app.services.retrieval.embedding_model", None)
+    monkeypatch.setattr("app.services.retrieval.EMBEDDING_MODEL_INITIALIZED", False)
+    monkeypatch.setattr("app.services.retrieval.EMBEDDING_MODEL_LOAD_ERROR", None)
     monkeypatch.setattr(
-        "main.build_audio_payload",
+        "app.routes.api.build_audio_payload",
         lambda reply: (
             {
                 "base64": "ZmFrZS1hdWRpbw==",
@@ -92,7 +103,7 @@ class FakeCursor:
         self.query = None
         self.params = None
 
-    def execute(self, query, params) -> None:
+    def execute(self, query, params=None) -> None:
         self.query = query
         self.params = params
 
@@ -187,7 +198,7 @@ def test_get_table_metadata_prefers_embedding_bge_m3_when_env_is_unset(monkeypat
     ]
 
     monkeypatch.delenv("EMBEDDING_COLUMN", raising=False)
-    monkeypatch.setattr("main.get_table_columns", lambda *args, **kwargs: columns)
+    monkeypatch.setattr("app.repositories.db.get_table_columns", lambda *args, **kwargs: columns)
 
     metadata = get_table_metadata(object(), "public", "bank_offers")
 
@@ -207,7 +218,7 @@ def test_get_table_metadata_uses_module_cache(monkeypatch) -> None:
         call_count += 1
         return columns
 
-    monkeypatch.setattr("main.get_table_columns", fake_get_table_columns)
+    monkeypatch.setattr("app.repositories.db.get_table_columns", fake_get_table_columns)
 
     first = get_table_metadata(object(), "public", "bank_offers")
     second = get_table_metadata(object(), "public", "bank_offers")
@@ -227,7 +238,7 @@ def test_init_embedding_model_loads_model_once(monkeypatch) -> None:
 
     monkeypatch.setenv("ENABLE_EMBEDDINGS", "true")
     monkeypatch.setenv("EMBEDDING_MODEL", "BAAI/bge-m3")
-    monkeypatch.setattr("main.configure_embedding_runtime", lambda: True)
+    monkeypatch.setattr("app.services.retrieval.configure_embedding_runtime", lambda: True)
     monkeypatch.setitem(
         sys.modules,
         "sentence_transformers",
@@ -244,8 +255,8 @@ def test_init_embedding_model_loads_model_once(monkeypatch) -> None:
 
 
 def test_get_query_embedding_raises_clear_error_when_model_is_not_initialized(monkeypatch) -> None:
-    monkeypatch.setattr("main.embedding_model", None)
-    monkeypatch.setattr("main.EMBEDDING_MODEL_LOAD_ERROR", "Model download failed.")
+    monkeypatch.setattr("app.services.retrieval.embedding_model", None)
+    monkeypatch.setattr("app.services.retrieval.EMBEDDING_MODEL_LOAD_ERROR", "Model download failed.")
 
     with pytest.raises(RuntimeError, match="Embedding model is not initialized"):
         get_query_embedding("lowest interest car loan")
@@ -262,11 +273,11 @@ def test_initialize_db_connection_pool_returns_singleton(monkeypatch) -> None:
         def close(self) -> None:
             return None
 
-    monkeypatch.setattr("main.DB_CONNECTION_POOL", None)
-    monkeypatch.setattr("main.DB_POOL_CLEANUP_REGISTERED", False)
-    monkeypatch.setattr("main.db_enabled", lambda: True)
+    monkeypatch.setattr("app.repositories.db.DB_CONNECTION_POOL", None)
+    monkeypatch.setattr("app.repositories.db.DB_POOL_CLEANUP_REGISTERED", False)
+    monkeypatch.setattr("app.repositories.db.db_enabled", lambda: True)
     monkeypatch.setattr(
-        "main.get_db_settings",
+        "app.repositories.db.get_db_settings",
         lambda: {
             "dbname": "credit_ai",
             "user": "postgres",
@@ -280,9 +291,10 @@ def test_initialize_db_connection_pool_returns_singleton(monkeypatch) -> None:
         },
     )
     monkeypatch.setattr(
-        "main.build_db_conninfo",
+        "app.repositories.db.build_db_conninfo",
         lambda settings: "dbname=credit_ai user=postgres password=secret host=localhost port=5432 sslmode=require",
     )
+    monkeypatch.setattr("app.repositories.db.warn_if_duplicate_embeddings", lambda pool, settings: None)
     monkeypatch.setitem(sys.modules, "psycopg_pool", types.SimpleNamespace(ConnectionPool=FakePool))
 
     first = initialize_db_connection_pool()
@@ -294,7 +306,91 @@ def test_initialize_db_connection_pool_returns_singleton(monkeypatch) -> None:
     assert created_pools[0].kwargs["max_size"] == 10
 
 
-def test_build_hybrid_filters_does_not_apply_hard_cibil_filter() -> None:
+def test_get_duplicate_embedding_rows_returns_duplicate_groups() -> None:
+    rows = [
+        ("Bajaj Finance", "Personal Loan", 2),
+        ("Tata Capital", "Personal Loan", 2),
+    ]
+    connection = FakeConnection(rows)
+
+    duplicate_rows = get_duplicate_embedding_rows(
+        connection,
+        "avinash",
+        "bank_offers",
+        "embedding_bge_m3",
+    )
+
+    assert duplicate_rows == [
+        ("Bajaj Finance", "Personal Loan", 2),
+        ("Tata Capital", "Personal Loan", 2),
+    ]
+    assert "COUNT(*) OVER" in connection.cursor_instance.query.as_string(None)
+
+
+def test_warn_if_duplicate_embeddings_logs_warning(monkeypatch, caplog) -> None:
+    class FakePoolConnection:
+        def __enter__(self):
+            return object()
+
+        def __exit__(self, exc_type, exc, tb) -> bool:
+            return False
+
+    class FakePool:
+        def connection(self):
+            return FakePoolConnection()
+
+    monkeypatch.setattr(
+        "app.repositories.db.get_table_metadata",
+        lambda connection, schema, table: {"embedding_column": "embedding_bge_m3"},
+    )
+    monkeypatch.setattr(
+        "app.repositories.db.get_duplicate_embedding_rows",
+        lambda connection, schema, table, embedding_column: [
+            ("Bajaj Finance", "Personal Loan", 2),
+            ("Tata Capital", "Personal Loan", 2),
+        ],
+    )
+
+    with caplog.at_level(logging.WARNING):
+        warn_if_duplicate_embeddings(
+            FakePool(),
+            {"schema": "avinash", "table": "bank_offers"},
+        )
+
+    assert "Duplicate embeddings detected for: Bajaj Finance (Personal Loan), Tata Capital (Personal Loan)" in caplog.text
+
+
+def test_get_db_settings_builds_supabase_database_url(monkeypatch) -> None:
+    monkeypatch.setenv("DB_NAME", "postgres")
+    monkeypatch.setenv("DB_USER", "postgres")
+    monkeypatch.setenv("DB_PASSWORD", "secret")
+    monkeypatch.setenv("DB_HOST", "db.tzfokjbbrrtzejybiboa.supabase.co")
+    monkeypatch.setenv("DB_PORT", "5432")
+    monkeypatch.setenv("DB_SSLMODE", "require")
+    monkeypatch.setenv("DB_TABLE", "bank_offers")
+
+    settings = get_db_settings()
+
+    assert settings["database_url"] == (
+        "postgresql://postgres:secret@db.tzfokjbbrrtzejybiboa.supabase.co:5432/postgres"
+        "?sslmode=require"
+    )
+
+
+def test_build_db_conninfo_prefers_database_url(monkeypatch) -> None:
+    monkeypatch.setenv("DATABASE_URL", "postgresql://postgres:secret@example.com:5432/postgres")
+    monkeypatch.setenv("DB_SSLMODE", "require")
+    monkeypatch.setenv("DB_TABLE", "bank_offers")
+    monkeypatch.setenv("DB_PASSWORD", "secret")
+
+    settings = get_db_settings()
+
+    assert build_db_conninfo(settings) == (
+        "postgresql://postgres:secret@example.com:5432/postgres?sslmode=require"
+    )
+
+
+def test_build_hybrid_filters_applies_hard_cibil_filter() -> None:
     metadata = {
         "bank_column": None,
         "loan_type_column": None,
@@ -306,6 +402,28 @@ def test_build_hybrid_filters_does_not_apply_hard_cibil_filter() -> None:
         "bank_names": [],
         "loan_types": [],
         "user_cibil_score": 600,
+        "requested_amount": None,
+    }
+
+    conditions, params, filters_applied = build_hybrid_filters(metadata, query_understanding)
+
+    assert len(conditions) == 1
+    assert params == [600]
+    assert filters_applied == ["cibil"]
+
+
+def test_build_hybrid_filters_skips_cibil_filter_when_score_is_missing() -> None:
+    metadata = {
+        "bank_column": None,
+        "loan_type_column": None,
+        "min_cibil_score_column": "min_cibil_score",
+        "min_amount_column": None,
+        "max_amount_column": None,
+    }
+    query_understanding = {
+        "bank_names": [],
+        "loan_types": [],
+        "user_cibil_score": None,
         "requested_amount": None,
     }
 
@@ -348,20 +466,20 @@ def test_retrieve_hybrid_records_ranks_by_cibil_proximity_before_vector(monkeypa
             "Low interest personal loan",
             None,
             None,
-            650,
+            580,
             None,
             None,
             None,
             "8.4%",
             8.4,
-            50.0,
+            20.0,
             0.1,
         )
     ]
     connection = FakeConnection(rows)
 
-    monkeypatch.setattr("main.get_query_embedding", lambda query: [0.1, 0.2])
-    monkeypatch.setattr("main.safe_sql_as_string", lambda connection, query_sql: query_sql.as_string(None))
+    monkeypatch.setattr("app.services.retrieval.get_query_embedding", lambda query: [0.1, 0.2])
+    monkeypatch.setattr("app.services.retrieval.safe_sql_as_string", lambda connection, query_sql: query_sql.as_string(None))
 
     records, debug, error = retrieve_hybrid_records(
         connection,
@@ -376,10 +494,11 @@ def test_retrieve_hybrid_records_ranks_by_cibil_proximity_before_vector(monkeypa
     assert connection.cursor_instance.params == (
         600,
         "[0.1000000000,0.2000000000]",
+        600,
         5,
     )
     assert 'WHERE "embedding_bge_m3" IS NOT NULL' in debug["sql_query_used"]
-    assert '"min_cibil_score" <= %s' not in debug["sql_query_used"]
+    assert '"min_cibil_score" <= %s' in debug["sql_query_used"]
     assert 'ABS("min_cibil_score" - %s) AS cibil_score_distance' in debug["sql_query_used"]
     assert "ORDER BY cibil_score_distance ASC NULLS LAST, distance ASC" in debug["sql_query_used"]
 
@@ -416,7 +535,7 @@ def test_retrieve_hybrid_records_keeps_sql_candidates_when_similarity_is_low(mon
             "Loan option",
             None,
             None,
-            650,
+            550,
             None,
             None,
             None,
@@ -428,8 +547,8 @@ def test_retrieve_hybrid_records_keeps_sql_candidates_when_similarity_is_low(mon
     ]
     connection = FakeConnection(rows)
 
-    monkeypatch.setattr("main.get_query_embedding", lambda query: [0.1, 0.2])
-    monkeypatch.setattr("main.safe_sql_as_string", lambda connection, query_sql: query_sql.as_string(None))
+    monkeypatch.setattr("app.services.retrieval.get_query_embedding", lambda query: [0.1, 0.2])
+    monkeypatch.setattr("app.services.retrieval.safe_sql_as_string", lambda connection, query_sql: query_sql.as_string(None))
 
     records, _debug, error = retrieve_hybrid_records(
         connection,
@@ -443,6 +562,114 @@ def test_retrieve_hybrid_records_keeps_sql_candidates_when_similarity_is_low(mon
     assert [record["bank_name"] for record in records] == ["Yes Bank"]
     assert records[0]["similarity"] == pytest.approx(0.1)
     assert records[0]["cibil_score_distance"] == pytest.approx(50.0)
+
+
+def test_retrieve_hybrid_records_filters_out_banks_above_user_cibil_score(monkeypatch) -> None:
+    metadata = {
+        "embedding_column": "embedding_bge_m3",
+        "bank_column": "bank_name",
+        "loan_type_column": "loan_type",
+        "description_column": "description",
+        "min_amount_column": None,
+        "max_amount_column": None,
+        "min_cibil_score_column": "min_cibil_score",
+        "repayment_policy_column": None,
+        "preclosure_charges_column": None,
+        "terms_conditions_column": None,
+        "interest_rate_column": "interest_rate",
+        "interest_rate_min_column": "interest_rate_min",
+        "interest_rate_max_column": None,
+    }
+    query_understanding = {
+        "cleaned_query": "personal loan cibil score 600",
+        "loan_type": "Personal Loan",
+        "bank_names": [],
+        "loan_types": [],
+        "user_cibil_score": 600,
+        "requested_amount": None,
+        "apply_interest_sort": False,
+    }
+    rows = [
+        (
+            "SBI",
+            "Personal Loan",
+            "Eligible loan option",
+            None,
+            None,
+            600,
+            None,
+            None,
+            None,
+            "9.0%",
+            9.0,
+            0.0,
+            0.2,
+        ),
+        (
+            "ICICI Bank",
+            "Personal Loan",
+            "Should be filtered by SQL",
+            None,
+            None,
+            700,
+            None,
+            None,
+            None,
+            "9.5%",
+            9.5,
+            100.0,
+            0.1,
+        ),
+        (
+            "Kotak",
+            "Personal Loan",
+            "Should also be filtered by SQL",
+            None,
+            None,
+            700,
+            None,
+            None,
+            None,
+            "10.0%",
+            10.0,
+            100.0,
+            0.3,
+        ),
+    ]
+
+    class FilteringCursor(FakeCursor):
+        def fetchall(self) -> list[tuple[object, ...]]:
+            query_text = self.query.as_string(None)
+            if '"min_cibil_score" <= %s' not in query_text:
+                return self._rows
+            threshold = self.params[-2]
+            return [row for row in self._rows if row[5] is None or row[5] <= threshold]
+
+    class FilteringConnection(FakeConnection):
+        def __init__(self, rows: list[tuple[object, ...]]) -> None:
+            self.cursor_instance = FilteringCursor(rows)
+
+    connection = FilteringConnection(rows)
+
+    monkeypatch.setattr("app.services.retrieval.get_query_embedding", lambda query: [0.1, 0.2])
+    monkeypatch.setattr(
+        "app.services.retrieval.safe_sql_as_string",
+        lambda connection, query_sql: query_sql.as_string(None),
+    )
+
+    records, debug, error = retrieve_hybrid_records(
+        connection,
+        {"schema": "public", "table": "bank_offers"},
+        metadata,
+        query_understanding,
+        limit=5,
+    )
+
+    assert error is None
+    assert all(record["min_cibil_score"] <= 600 for record in records)
+    assert "ICICI Bank" not in {record["bank_name"] for record in records}
+    assert "Kotak" not in {record["bank_name"] for record in records}
+    assert '"min_cibil_score" <= %s' in debug["sql_query_used"]
 
 
 def test_filter_records_by_intent_keeps_only_requested_loan_type() -> None:
@@ -561,7 +788,12 @@ def test_build_llm_user_message_contains_only_cleaned_records() -> None:
     )
 
     assert "USER_QUERY:\nCar loan" in message
-    assert "CLEANED_RECORDS:\nBank A | Car Loan | 8.40% - 9.15%" in message
+    assert (
+        "Only recommend banks where the user's CIBIL score meets or exceeds the "
+        "bank's minimum CIBIL requirement."
+    ) in message
+    assert "CLEANED_RECORDS:\nInstruction:" in message
+    assert "Available loan offers from database:\nBank A | Car Loan | 8.40%–9.15%" in message
     assert "policy" not in message.lower()
     assert "description" not in message.lower()
 
@@ -576,7 +808,7 @@ def test_process_query_skips_database_for_greeting(monkeypatch) -> None:
     def fail_search(*args, **kwargs):
         raise AssertionError("search_db_context should not be called for greetings")
 
-    monkeypatch.setattr("main.search_db_context", fail_search)
+    monkeypatch.setattr("app.routes.api.search_db_context", fail_search)
 
     with app.app_context():
         response = process_query(app, "hello", "text", 0)
@@ -626,8 +858,8 @@ def test_process_query_formats_db_results_with_llm(monkeypatch) -> None:
         captured["selected_db_records"] = selected_db_records
         return "Bank: Bank A\nLoan: Car Loan\nInterest: 8.40% - 9.15%"
 
-    monkeypatch.setattr("main.search_db_context", fake_search)
-    monkeypatch.setattr("main.ask_llm", fake_ask_llm)
+    monkeypatch.setattr("app.routes.api.search_db_context", fake_search)
+    monkeypatch.setattr("app.routes.api.ask_llm", fake_ask_llm)
 
     with app.app_context():
         response = process_query(app, "Car loan", "text", 0)
@@ -673,8 +905,8 @@ def test_process_query_returns_fallback_when_db_has_no_records(monkeypatch) -> N
     def fail_ask_llm(*args, **kwargs):
         raise AssertionError("ask_llm should not be called when no DB records are found")
 
-    monkeypatch.setattr("main.search_db_context", fake_search)
-    monkeypatch.setattr("main.ask_llm", fail_ask_llm)
+    monkeypatch.setattr("app.routes.api.search_db_context", fake_search)
+    monkeypatch.setattr("app.routes.api.ask_llm", fail_ask_llm)
 
     with app.app_context():
         response = process_query(app, "Car loan", "text", 0)
@@ -714,8 +946,8 @@ def test_process_query_returns_system_issue_when_database_is_unavailable(monkeyp
     def fail_ask_llm(*args, **kwargs):
         raise AssertionError("ask_llm should not be called when the database is unavailable")
 
-    monkeypatch.setattr("main.search_db_context", fake_search)
-    monkeypatch.setattr("main.ask_llm", fail_ask_llm)
+    monkeypatch.setattr("app.routes.api.search_db_context", fake_search)
+    monkeypatch.setattr("app.routes.api.ask_llm", fail_ask_llm)
 
     with app.app_context():
         response = process_query(app, "Car loan", "text", 0)
@@ -759,8 +991,8 @@ def test_process_query_returns_db_reply_when_llm_is_rate_limited(monkeypatch) ->
         response.status_code = 429
         raise requests.HTTPError("429 Client Error: Too Many Requests", response=response)
 
-    monkeypatch.setattr("main.search_db_context", fake_search)
-    monkeypatch.setattr("main.ask_llm", fail_ask_llm)
+    monkeypatch.setattr("app.routes.api.search_db_context", fake_search)
+    monkeypatch.setattr("app.routes.api.ask_llm", fail_ask_llm)
 
     with app.app_context():
         response = process_query(app, "Car loan", "text", 0)
@@ -776,7 +1008,7 @@ def test_process_query_returns_db_reply_when_llm_is_rate_limited(monkeypatch) ->
 
 
 def test_ask_llm_uses_openai_chat_completion(monkeypatch) -> None:
-    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    monkeypatch.setenv("OPENAI_API_KEY_LLM", "test-key")
     captured: dict[str, object] = {}
 
     class FakeChatCompletions:
@@ -802,7 +1034,7 @@ def test_ask_llm_uses_openai_chat_completion(monkeypatch) -> None:
         (),
         {"chat": type("FakeChat", (), {"completions": FakeChatCompletions()})()},
     )()
-    monkeypatch.setattr("main.get_llm_client", lambda: fake_client)
+    monkeypatch.setattr("app.services.llm.get_llm_client", lambda: fake_client)
 
     reply = ask_llm(
         "",

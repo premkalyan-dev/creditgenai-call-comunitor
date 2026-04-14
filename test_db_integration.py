@@ -4,22 +4,18 @@ import os
 
 import pytest
 
-from main import load_env_file, search_db_context
+from app.config import load_env_file
+from app.repositories.db import get_db_settings
+from app.services.retrieval import search_db_context
 
 
 def _get_live_connection():
     psycopg = pytest.importorskip("psycopg")
     load_env_file()
+    settings = get_db_settings()
 
     try:
-        return psycopg.connect(
-            dbname=os.getenv("DB_NAME", "").strip(),
-            user=os.getenv("DB_USER", "").strip(),
-            password=os.getenv("DB_PASSWORD", "").strip(),
-            host=os.getenv("DB_HOST", "").strip(),
-            port=os.getenv("DB_PORT", "").strip(),
-            sslmode=os.getenv("DB_SSLMODE", "require").strip() or "require",
-        )
+        return psycopg.connect(settings["database_url"])
     except Exception as exc:
         pytest.skip(f"Live database is not available: {exc}")
 

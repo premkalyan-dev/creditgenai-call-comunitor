@@ -194,16 +194,19 @@
     .notice.error { color: var(--danger); }
 
     .transcript-panel {
-      display: none;
+      display: grid;
       gap: 8px;
       padding: 14px 16px;
       border-radius: 20px;
       border: 1px solid var(--line);
       background: rgba(255, 255, 255, 0.14);
+      transition: opacity .2s ease, transform .2s ease, background .2s ease;
     }
 
-    .transcript-panel.visible {
-      display: grid;
+    .transcript-panel.inactive {
+      opacity: 0.78;
+      background: rgba(255, 255, 255, 0.1);
+      transform: translateY(0);
     }
 
     .transcript-head {
@@ -330,7 +333,6 @@
         <div id="empty" class="empty">
           <div class="empty-card">
             <h2>Start the conversation</h2>
-            <p>Tap the mic and your message will send automatically after 3 seconds of silence.</p>
           </div>
         </div>
         <div id="messages" class="messages" aria-live="polite" aria-label="Conversation"></div>
@@ -344,9 +346,9 @@
               <span class="live" aria-hidden="true"></span>
               <span>Live transcript</span>
             </span>
-            <span id="liveTranscriptStatus" class="transcript-status">Listening</span>
+            <span id="liveTranscriptStatus" class="transcript-status">Ready</span>
           </div>
-          <div id="liveTranscriptText" class="transcript-text empty">Your speech will appear here while you talk.</div>
+          <div id="liveTranscriptText" class="transcript-text empty">Tap the mic and your speech will appear here live while you talk.</div>
         </section>
         <div class="composer-box">
           <div class="actions">
@@ -420,15 +422,15 @@
       setLiveTranscript(text, status = "Listening") {
         const content = (text || "").trim();
         this.liveTranscriptStatus.textContent = status;
-        this.liveTranscriptPanel.classList.add("visible");
-        this.liveTranscriptText.textContent = content || "Your speech will appear here while you talk.";
+        this.liveTranscriptPanel.classList.remove("inactive");
+        this.liveTranscriptText.textContent = content || "Tap the mic and your speech will appear here live while you talk.";
         this.liveTranscriptText.classList.toggle("empty", !content);
       },
 
       clearLiveTranscript() {
-        this.liveTranscriptPanel.classList.remove("visible");
-        this.liveTranscriptStatus.textContent = "Listening";
-        this.liveTranscriptText.textContent = "Your speech will appear here while you talk.";
+        this.liveTranscriptPanel.classList.add("inactive");
+        this.liveTranscriptStatus.textContent = "Ready";
+        this.liveTranscriptText.textContent = "Tap the mic and your speech will appear here live while you talk.";
         this.liveTranscriptText.classList.add("empty");
       },
 
@@ -517,6 +519,7 @@
       },
     };
 
+    let conversationHistory = [];
     let currentState = STATE.IDLE;
     let mediaRecorder = null;
     let stream = null;
@@ -834,6 +837,7 @@
       const formData = new FormData();
       formData.append("audio", blob, "voice.webm");
       formData.append("draft_transcript", `${finalLiveTranscript} ${interimLiveTranscript}`.trim());
+      formData.append("conversation_history", JSON.stringify(conversationHistory));
 
       const response = await fetch("/api/chat", { method: "POST", body: formData });
       const data = await response.json();
@@ -848,6 +852,14 @@
       }
       ui.clearLiveTranscript();
       ui.addMessage("assistant", data.reply);
+
+      // Save turn to conversation history
+      conversationHistory.push({ role: "user", content: data.transcript });
+      conversationHistory.push({ role: "assistant", content: data.reply });
+      if (conversationHistory.length > 10) {
+        conversationHistory = conversationHistory.slice(-10);
+      }
+
       await speakReply(data.audio);
     }
 
@@ -948,6 +960,8 @@
     });
 
     window.addEventListener("beforeunload", () => clearReplyAudio());
+
+
   </script>
 </body>
 </html>

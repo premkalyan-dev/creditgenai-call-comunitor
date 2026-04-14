@@ -1,0 +1,15 @@
+db.tzfokjbbrrtzejybiboa.supabase.co
+db.tzfokjbbrrtzejybiboa.supabase.co
+
+
+Supabase PG Connection host:db.tzfokjbbrrtzejybiboa.supabase.co
+port:5432
+database:postgres
+user:postgres
+AiW29b9a9DeMkjV6
+
+Supabase PG Connection host:db.tzfokjbbrrtzejybiboa.supabase.co
+port:5432
+database:postgres
+user:postgres
+AiW29b9a9DeMkjV6
